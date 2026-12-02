@@ -98,6 +98,15 @@
           <input type="text" id="controlParticipantId" placeholder="e.g. C001">
           <p class="hint">This is linked to the Participant ID above, not a separate participant record.</p>
         </div>
+        <div>
+          <label>Story Order</label>
+          <select id="storyOrder">
+            <option value="">-- select --</option>
+            <option value="high_to_control">High Preference → Control</option>
+            <option value="control_to_high">Control → High Preference</option>
+          </select>
+          <p class="hint">Only changes which story section appears first on screen. It is not part of the exported data.</p>
+        </div>
       </div>
       <div>
         <label>Comments — anything the child said about AI</label>
@@ -112,11 +121,40 @@
       <div class="row" id="pretestFields"></div>
     </div>
 
-    <!-- HIGH PREFERENCE STORY -->
-    <div class="panel" id="storyPanel_high"></div>
+    <!-- STORY SECTIONS (on-screen order set by "Story Order") -->
+    <div id="storiesWrap" style="display:flex; flex-direction:column;">
+      <!-- HIGH PREFERENCE STORY (paste area + story) -->
+      <div id="storyBlock_high">
+      <div class="panel">
+        <h2>High Preference story: paste pre-test answers</h2>
+        <p class="hint">Copy a row from your sheet and paste it here in this order: favourite event 1, event 2, event 3, favourite color, outfit, food, animal, hair color, eye color (tab-separated, as copied from a spreadsheet). If you copy the header row too, columns are matched by name instead. These answers appear on the <strong>High Preference</strong> checklist boxes only. They are <strong>not</strong> included in either exported CSV.</p>
+        <textarea id="pasteOptions_high" placeholder="Paste here..."></textarea>
+        <div class="btn-group">
+          <button class="primary" id="pasteApplyBtn_high" type="button">Use as checklist options</button>
+          <button id="pasteClearBtn_high" type="button">Clear pasted options</button>
+        </div>
+        <div id="pasteStatus_high" class="hint" style="margin-top:8px;"></div>
+        <div id="pastePreview_high" class="hint"></div>
+      </div>
+      <div class="panel" id="storyPanel_high"></div>
+      </div>
 
-    <!-- LOW PREFERENCE / CONTROL STORY -->
-    <div class="panel" id="storyPanel_low"></div>
+      <!-- LOW PREFERENCE / CONTROL STORY (paste area + story) -->
+      <div id="storyBlock_low">
+      <div class="panel">
+        <h2>Control story: paste pre-test answers</h2>
+        <p class="hint">Paste the <strong>control</strong> story's answers here, in the same order (they are separate from the High Preference story's). These answers appear on the <strong>control</strong> checklist boxes only. They are <strong>not</strong> included in either exported CSV.</p>
+        <textarea id="pasteOptions_low" placeholder="Paste here..."></textarea>
+        <div class="btn-group">
+          <button class="primary" id="pasteApplyBtn_low" type="button">Use as checklist options</button>
+          <button id="pasteClearBtn_low" type="button">Clear pasted options</button>
+        </div>
+        <div id="pasteStatus_low" class="hint" style="margin-top:8px;"></div>
+        <div id="pastePreview_low" class="hint"></div>
+      </div>
+      <div class="panel" id="storyPanel_low"></div>
+      </div>
+    </div>
 
     <!-- REVIEW -->
     <div class="panel">
@@ -186,8 +224,10 @@ const CHARACTER_ITEMS = [
 const ALL_ITEMS = [...PLOT_ITEMS, ...CHARACTER_ITEMS];
 
 const STORIES = [
-  { key: "high", label: "High Preference Story", condition: "high_preference", scoreRelevance: true },
-  { key: "low", label: "Low Preference / Control Story", condition: "control", scoreRelevance: false }
+  // showChecklist  = show the Plot/Character checklist on screen (both stories)
+  // scoreRelevance = write relevance rows to the CSV (high preference only). The control checklist is for marking only.
+  { key: "high", label: "High Preference Story", condition: "high_preference", scoreRelevance: true, showChecklist: true, optionsField: "displayOptions" },
+  { key: "low", label: "Low Preference / Control Story", condition: "control", scoreRelevance: false, showChecklist: true, optionsField: "displayOptionsControl" }
 ];
 
 function blankReasonGroup(){
@@ -207,6 +247,9 @@ function blankParticipant(){
   return {
     controlParticipantId: "",
     commentsAi: "",
+    storyOrder: "",        // on-screen order only: "" / "high_to_control" / "control_to_high" (never exported)
+    displayOptions: {},        // pasted answers for the HIGH PREFERENCE checklist, shown on screen only (never exported)
+    displayOptionsControl: {}, // pasted answers for the CONTROL checklist, shown on screen only (never exported)
     stories: { high: blankStory(), low: blankStory() }
   };
 }
@@ -286,6 +329,13 @@ function saveCurrent(){
   saveAllData(allData);
 }
 
+function resetPasteInputs(){
+  STORIES.forEach(({key}) => {
+    $(`pasteOptions_${key}`).value = "";
+    $(`pasteStatus_${key}`).textContent = "";
+  });
+}
+
 function loadParticipant(){
   const id = $("participantId").value.trim();
   if(!id){ alert("Enter a Participant ID first."); return; }
@@ -303,6 +353,8 @@ function loadParticipant(){
   }
   $("controlParticipantId").value = current.controlParticipantId || "";
   $("commentsAi").value = current.commentsAi || "";
+  $("storyOrder").value = current.storyOrder || "";
+  resetPasteInputs();
   $("formArea").style.display = "block";
   renderAll();
 }
@@ -315,6 +367,8 @@ function clearParticipant(){
   saveAllData(allData);
   $("controlParticipantId").value = "";
   $("commentsAi").value = "";
+  $("storyOrder").value = "";
+  resetPasteInputs();
   renderAll();
   setStatus(`Cleared data for "${currentId}".`, true);
 }
@@ -333,7 +387,7 @@ $("commentsAi").addEventListener("input", () => {
 });
 
 // ---- Rendering a reasons group (Positive or Negative) — no sums/formulas shown ----
-function renderReasonGroup(groupLabel, group, scoreRelevance){
+function renderReasonGroup(groupLabel, group, showChecklist, markerOnly, storyKey){
   const wrap = document.createElement("div");
   wrap.className = "subsection";
 
@@ -355,17 +409,15 @@ function renderReasonGroup(groupLabel, group, scoreRelevance){
   };
   wrap.appendChild(totalInput);
 
-  if(!scoreRelevance){
-    const note = document.createElement("p");
-    note.className = "hint";
-    note.textContent = "Relevance to the manipulation is only scored for the High Preference story.";
-    wrap.appendChild(note);
+  if(!showChecklist){
     return wrap;
   }
 
   const chipHint = document.createElement("p");
   chipHint.className = "hint";
-  chipHint.textContent = "Each box shows this child's pre-test answer from the Pre-test Manipulation panel above.";
+  chipHint.textContent = markerOnly
+    ? "Each box shows the answers you pasted for the control story above. For marking only: boxes checked here are not included in the exported data."
+    : "Each box shows the answers you pasted for this story above (or this child's pre-test answer typed in the Pre-test Manipulation panel).";
   wrap.appendChild(chipHint);
 
   const plotLabel = document.createElement("label");
@@ -374,7 +426,7 @@ function renderReasonGroup(groupLabel, group, scoreRelevance){
   const plotList = document.createElement("div");
   plotList.className = "checklist";
   PLOT_ITEMS.forEach(item => {
-    plotList.appendChild(renderCheckChip(chipLabel(item), !!group.checks[item.key], (checked) => {
+    plotList.appendChild(renderCheckChip(chipLabel(item, storyKey), !!group.checks[item.key], (checked) => {
       group.checks[item.key] = checked;
       saveCurrent();
     }));
@@ -388,7 +440,7 @@ function renderReasonGroup(groupLabel, group, scoreRelevance){
   const charList = document.createElement("div");
   charList.className = "checklist";
   CHARACTER_ITEMS.forEach(item => {
-    charList.appendChild(renderCheckChip(chipLabel(item), !!group.checks[item.key], (checked) => {
+    charList.appendChild(renderCheckChip(chipLabel(item, storyKey), !!group.checks[item.key], (checked) => {
       group.checks[item.key] = checked;
       saveCurrent();
     }));
@@ -399,8 +451,12 @@ function renderReasonGroup(groupLabel, group, scoreRelevance){
 }
 
 // "Favourite color" -> "Favourite color: Green" once the child's pre-test answer has been typed in
-function chipLabel(item){
-  const val = ((pretestData[currentId] || {})[item.key] || "").trim();
+function chipLabel(item, storyKey){
+  const story = STORIES.find(x => x.key === storyKey) || STORIES[0];
+  const pasted = (((current && current[story.optionsField]) || {})[item.key] || "").trim();
+  // The typed "Pre-test Manipulation (this child)" panel is the High Preference story's; the control story never borrows it
+  const typed = story.key === "low" ? "" : ((pretestData[currentId] || {})[item.key] || "").trim();
+  const val = pasted || typed;
   return val ? `${item.label}: ${val}` : item.label;
 }
 
@@ -453,7 +509,7 @@ function renderScaleButtons(value, max, onSelect){
 }
 
 // ---- Rendering a full story panel ----
-function renderStoryPanel(storyKey, storyLabel, scoreRelevance){
+function renderStoryPanel(storyKey, storyLabel, showChecklist, markerOnly){
   const panel = $(`storyPanel_${storyKey}`);
   panel.innerHTML = `<h2>${storyLabel}</h2>`;
   const story = current.stories[storyKey];
@@ -494,8 +550,8 @@ function renderStoryPanel(storyKey, storyLabel, scoreRelevance){
 
   panel.appendChild(scoresRow);
 
-  panel.appendChild(renderReasonGroup("Positive Reasons", story.positive, scoreRelevance));
-  panel.appendChild(renderReasonGroup("Negative Reasons", story.negative, scoreRelevance));
+  panel.appendChild(renderReasonGroup("Positive Reasons", story.positive, showChecklist, markerOnly, storyKey));
+  panel.appendChild(renderReasonGroup("Negative Reasons", story.negative, showChecklist, markerOnly, storyKey));
 }
 
 // ---- Review (raw entries only, no computed sums) ----
@@ -579,14 +635,113 @@ function renderPretestPanel(){
 
 function renderStories(){
   if(!current) return;
-  STORIES.forEach(({key, label, scoreRelevance}) => renderStoryPanel(key, label, scoreRelevance));
+  STORIES.forEach(({key, label, scoreRelevance, showChecklist}) => renderStoryPanel(key, label, showChecklist, !scoreRelevance));
+  applyStoryOrder();
 }
+
+// Screen order only. STORIES (used by the exports) is never reordered.
+function applyStoryOrder(){
+  const order = current.storyOrder === "control_to_high" ? ["low", "high"] : ["high", "low"];
+  order.forEach((k, i) => { $(`storyBlock_${k}`).style.order = i; });
+}
+
+$("storyOrder").addEventListener("change", () => {
+  if(!current) return;
+  current.storyOrder = $("storyOrder").value;
+  saveCurrent();
+  applyStoryOrder();
+});
+
+// ---- Paste pre-test answers (display only) ----
+const PASTE_ORDER = ["favourite_event1", "favourite_event2", "favourite_event3", "favourite_color",
+  "favourite_outfit", "favourite_food", "favourite_animal", "hair_color", "eye_color"];
+
+// Match a pasted column header such as "fav color" / "Hair Colour" / "Event 2" to an item key
+function keyFromHeader(h){
+  const n = h.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if(!n) return null;
+  if(n.includes("hair")) return "hair_color";
+  if(n.includes("eye")) return "eye_color";
+  if(n.includes("event")){ const m = n.match(/[123]/); return m ? "favourite_event" + m[0] : null; }
+  if(n.includes("outfit")) return "favourite_outfit";
+  if(n.includes("food")) return "favourite_food";
+  if(n.includes("animal")) return "favourite_animal";
+  if(n.includes("colo")) return "favourite_color";
+  return null;
+}
+
+function parsePastedOptions(text){
+  const lines = text.replace(/\r/g, "").split("\n").filter(l => l.trim() !== "");
+  const result = {};
+  const fillPositional = cells => {
+    cells.forEach((c, i) => { const v = c.trim(); if(i < PASTE_ORDER.length && v) result[PASTE_ORDER[i]] = v; });
+  };
+  if(lines.length === 0) return result;
+
+  if(lines.some(l => l.includes("\t"))){
+    const rows = lines.map(l => l.split("\t"));
+    if(rows.length >= 2){
+      const mapped = rows[0].map(keyFromHeader);
+      if(mapped.filter(Boolean).length >= 2){          // first row is a header row
+        rows[1].forEach((cell, i) => { const v = cell.trim(); if(mapped[i] && v) result[mapped[i]] = v; });
+        return result;
+      }
+    }
+    fillPositional(rows[0]);
+    return result;
+  }
+  if(lines.length > 1){ fillPositional(lines); return result; }   // one value per line
+  fillPositional(lines[0].split(","));                            // single line, comma-separated
+  return result;
+}
+
+function renderPastePreview(){
+  STORIES.forEach(({key, optionsField}) => {
+    const box = $(`pastePreview_${key}`);
+    box.innerHTML = "";
+    const opts = (current && current[optionsField]) || {};
+    const shown = ALL_ITEMS.filter(item => (opts[item.key] || "").trim() !== "");
+    if(shown.length === 0) return;
+    const p = document.createElement("div");
+    p.textContent = "Pasted options: " + shown.map(item => `${item.label} = ${opts[item.key]}`).join("; ");
+    box.appendChild(p);
+  });
+}
+
+STORIES.forEach(({key, label, optionsField}) => {
+  $(`pasteApplyBtn_${key}`).addEventListener("click", () => {
+    if(!current) return;
+    const vals = parsePastedOptions($(`pasteOptions_${key}`).value);
+    const n = Object.keys(vals).length;
+    if(n === 0){
+      $(`pasteStatus_${key}`).textContent = "Nothing to use yet. Paste a row from your sheet first.";
+      return;
+    }
+    current[optionsField] = Object.assign({}, current[optionsField] || {}, vals);
+    saveCurrent();
+    $(`pasteOptions_${key}`).value = "";
+    $(`pasteStatus_${key}`).textContent = `Added ${n} of ${PASTE_ORDER.length} options to the ${label} checklist.`;
+    renderStories();
+    renderPastePreview();
+  });
+
+  $(`pasteClearBtn_${key}`).addEventListener("click", () => {
+    if(!current) return;
+    current[optionsField] = {};
+    saveCurrent();
+    $(`pasteOptions_${key}`).value = "";
+    $(`pasteStatus_${key}`).textContent = "Cleared pasted options.";
+    renderStories();
+    renderPastePreview();
+  });
+});
 
 function renderAll(){
   renderSavedParticipants();
   if(!current) return;
   renderPretestPanel();
   renderStories();
+  renderPastePreview();
   renderReview();
 }
 
@@ -605,45 +760,53 @@ function csvEscape(val){
 // Yes -> 1, No -> 0, unanswered -> blank
 function yn(v){ return v === true ? 1 : (v === false ? 0 : ""); }
 
+// Long-form export: ONE MEASUREMENT PER ROW, in the same shape as the meaning data
+// (participant_id, ..., condition, ..., question_type, value).
+//   - story-level measures (enjoyment, similarity, and their Yes/No follow-ups) have a blank valence
+//   - count / proportion / checklist measures carry valence = positive or negative
+//   - relevance measures are only written for the high preference story (not scored for control)
+//   - comments_ai is participant-level, so condition and valence are blank
 function participantToLongRows(id, data){
   const rows = [];
+  const add = (condition, valence, question_type, value) => {
+    rows.push({
+      participant_id: id,
+      control_participant_id: data.controlParticipantId || "",
+      condition: condition,
+      valence: valence,
+      question_type: question_type,
+      value: value === null || value === undefined ? "" : value
+    });
+  };
+
   STORIES.forEach(({key: storyKey, condition, scoreRelevance}) => {
     const story = data.stories[storyKey];
+
+    // Story-level measures
+    add(condition, "", "enjoyment", story.enjoyment);
+    add(condition, "", "enjoyment_shared_things", yn(story.sharedThingsEnjoyment));
+    add(condition, "", "similarity", story.characterSimilarity);
+    add(condition, "", "similarity_shared_things", yn(story.sharedThingsSimilarity));
+
+    // Valence-level measures
     [["positive", story.positive], ["negative", story.negative]].forEach(([valence, group]) => {
       const total = group.totalReasons;
-      // Relevance to the manipulation is only scored for the high preference story;
-      // for the control story these columns are left blank (not scored), not 0.
-      let relevant = "", irrelevant = "", relevantProp = "", irrelevantProp = "";
+      add(condition, valence, "total_count", total);
+
       if(scoreRelevance){
-        relevant = ALL_ITEMS.filter(item => group.checks[item.key]).length;
-        irrelevant = total === null ? "" : Math.max(total - relevant, 0);
-        relevantProp = (total && total > 0) ? (relevant / total).toFixed(2) : "";
-        irrelevantProp = (total && total > 0) ? (irrelevant / total).toFixed(2) : "";
+        const relevant = ALL_ITEMS.filter(item => group.checks[item.key]).length;
+        const irrelevant = total === null ? "" : Math.max(total - relevant, 0);
+        const hasTotal = total !== null && total > 0;
+        add(condition, valence, "relevant_count", relevant);
+        add(condition, valence, "irrelevant_count", irrelevant);
+        add(condition, valence, "relevant_proportion", hasTotal ? (relevant / total).toFixed(2) : "");
+        add(condition, valence, "irrelevant_proportion", hasTotal ? (irrelevant / total).toFixed(2) : "");
+        ALL_ITEMS.forEach(item => add(condition, valence, item.key, group.checks[item.key] ? 1 : 0));
       }
-
-      const row = {
-        participant_id: id,
-        control_participant_id: data.controlParticipantId,
-        condition: condition,
-        enjoyment: story.enjoyment ?? "",
-        enjoyment_shared_things: yn(story.sharedThingsEnjoyment),
-        similarity: story.characterSimilarity ?? "",
-        similarity_shared_things: yn(story.sharedThingsSimilarity),
-        valence: valence,
-        total_count: total ?? "",
-        relevant_count: relevant,
-        irrelevant_count: irrelevant,
-        relevant_proportion: relevantProp,
-        irrelevant_proportion: irrelevantProp
-      };
-      ALL_ITEMS.forEach(item => {
-        row[item.key] = scoreRelevance ? (group.checks[item.key] ? 1 : 0) : "";
-      });
-      row.comments_ai = data.commentsAi || "";
-
-      rows.push(row);
     });
   });
+
+  add("", "", "comments_ai", data.commentsAi || "");
   return rows;
 }
 
